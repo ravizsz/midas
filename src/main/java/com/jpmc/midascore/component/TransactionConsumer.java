@@ -1,81 +1,64 @@
 package com.jpmc.midascore.component;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jpmc.midascore.entity.UserRecord;
+import com.jpmc.midascore.foundation.Incentive;
 import com.jpmc.midascore.foundation.Transaction;
 import com.jpmc.midascore.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestTemplate;
 
 @Component
 public class TransactionConsumer {
 
-    private final UserRepository userRepository;
-    private final ObjectMapper objectMapper;
+    @Autowired
+    private UserRepository userRepository;
 
-    public TransactionConsumer(UserRepository userRepository,
-                                ObjectMapper objectMapper) {
-        this.userRepository = userRepository;
-        this.objectMapper = objectMapper;
-    }
+    private final RestTemplate restTemplate = new RestTemplate();
 
+    @KafkaListener(topics = "${general.kafka-topic}")
+    public void receiveTransaction(Transaction transaction) {
 
-    @KafkaListener(
-        topics = "trader-updates",
-        groupId = "midas-group"
-    )
-    public void consume(String message) {
+        UserRecord sender =
+                userRepository.findById(transaction.getSenderId()).orElse(null);
+
+        UserRecord recipient =
+                userRepository.findById(transaction.getRecipientId()).orElse(null);
+
+        if (sender == null || recipient == null) {
+            return;
+        }
+
+        float incentiveAmount = 0;
 
         try {
 
-            System.out.println("RAW MESSAGE = " + message);
+            Incentive incentive =
+                    restTemplate.postForObject(
+                            "http://localhost:33433/incentive",
+                            transaction,
+                            Incentive.class
+                    );
 
-            Transaction transaction =
-                    objectMapper.readValue(message, Transaction.class);
-
-            System.out.println("TRANSACTION = " + transaction);
-
-
-            UserRecord sender =
-                    userRepository.findById(transaction.getSenderId());
-
-            UserRecord receiver =
-                    userRepository.findById(transaction.getRecipientId());
-
-
-            if(sender != null && receiver != null){
-
-                sender.setBalance(
-                    sender.getBalance() - transaction.getAmount()
-                );
-
-                receiver.setBalance(
-                    receiver.getBalance() + transaction.getAmount()
-                );
-
-
-                userRepository.save(sender);
-                userRepository.save(receiver);
-
-
-                System.out.println(
-                    "UPDATED sender=" + sender +
-                    " receiver=" + receiver
-                );
-
-            } else {
-
-                System.out.println(
-                    "USER NOT FOUND " + transaction
-                );
-
+            if (incentive != null) {
+                incentiveAmount = incentive.getAmount();
             }
 
-
-        } catch(Exception e){
-
-            e.printStackTrace();
-
+        } catch (Exception ignored) {
         }
+
+        sender.setBalance(
+                sender.getBalance() - transaction.getAmount()
+        );
+
+        recipient.setBalance(
+                recipient.getBalance()
+                        + transaction.getAmount()
+                        + incentiveAmount
+        );
+
+        userRepository.save(sender);
+        userRepository.save(recipient);
     }
 }
